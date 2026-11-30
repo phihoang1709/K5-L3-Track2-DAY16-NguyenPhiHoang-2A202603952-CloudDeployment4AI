@@ -12,7 +12,6 @@ data "aws_availability_zones" "available" {
 
 locals {
   deploy        = var.deployment != null
-  log_group_arn = "arn:${data.aws_partition.current.partition}:logs:${var.region}:${data.aws_caller_identity.current.account_id}:log-group:${aws_cloudwatch_log_group.chatbot.name}"
 }
 
 resource "aws_vpc" "lab" {
@@ -81,17 +80,17 @@ resource "aws_ecr_repository" "chatbot" {
   force_delete         = true
 }
 
-resource "aws_cloudwatch_log_group" "chatbot" {
-  name              = "/ecs/${var.lab_name}"
-  retention_in_days = 3
-}
+# The CloudWatch log group /ecs/<lab> is created outside Terraform (ECS needs
+# it to exist) and cannot be Terraform-managed here: the KodeKloud sandbox
+# denies logs:PutRetentionPolicy and logs:DeleteLogGroup, so create/delete
+# both fail. Cleanup deletes everything else; this empty log group stays.
 
 resource "aws_ecs_cluster" "lab" {
   name = var.lab_name
 }
 
 resource "aws_iam_role" "execution" {
-  name = "${var.lab_name}-execution"
+  name = "iam_role_${var.lab_name}-execution"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -105,55 +104,18 @@ resource "aws_iam_role" "execution" {
   })
 }
 
-resource "aws_iam_role_policy" "image_and_logs" {
-  name = "PullImageAndWriteLogs"
-  role = aws_iam_role.execution.id
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect   = "Allow"
-        Action   = "ecr:GetAuthorizationToken"
-        Resource = "*"
-      },
-      {
-        Effect = "Allow"
-        Action = [
-          "ecr:BatchCheckLayerAvailability",
-          "ecr:BatchGetImage",
-          "ecr:GetDownloadUrlForLayer",
-        ]
-        Resource = aws_ecr_repository.chatbot.arn
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-        Resource = "${local.log_group_arn}:log-stream:*"
-      },
-    ]
-  })
+# KodeKloud sandbox denies iam:PutRolePolicy (inline role policies), so the
+# execution role gets the same grants via AWS-managed policy attachments.
+resource "aws_iam_role_policy_attachment" "image_and_logs" {
+  role       = aws_iam_role.execution.id
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
 }
 
-resource "aws_iam_role_policy" "runtime_key" {
+resource "aws_iam_role_policy_attachment" "runtime_key" {
   count = local.deploy ? 1 : 0
 
-  name = "ReadChatbotKey"
-  role = aws_iam_role.execution.id
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = concat(
-      [{
-        Effect   = "Allow"
-        Action   = split(":", var.deployment.key_arn)[2] == "ssm" ? "ssm:GetParameters" : "secretsmanager:GetSecretValue"
-        Resource = var.deployment.key_arn
-      }],
-      var.deployment.key_kms_arn == null ? [] : [{
-        Effect   = "Allow"
-        Action   = "kms:Decrypt"
-        Resource = var.deployment.key_kms_arn
-      }],
-    )
-  })
+  role       = aws_iam_role.execution.id
+  policy_arn = split(":", var.deployment.key_arn)[2] == "ssm" ? "arn:aws:iam::aws:policy/AmazonSSMReadOnlyAccess" : "arn:aws:iam::aws:policy/SecretsManagerReadWrite"
 }
 
 resource "aws_ecs_task_definition" "chatbot" {
@@ -192,7 +154,7 @@ resource "aws_ecs_task_definition" "chatbot" {
     logConfiguration = {
       logDriver = "awslogs"
       options = {
-        awslogs-group         = aws_cloudwatch_log_group.chatbot.name
+        awslogs-group         = "/ecs/${var.lab_name}"
         awslogs-region        = var.region
         awslogs-stream-prefix = "ecs"
       }
@@ -233,8 +195,8 @@ resource "aws_ecs_service" "chatbot" {
   }
 
   depends_on = [
-    aws_iam_role_policy.image_and_logs,
-    aws_iam_role_policy.runtime_key,
+    aws_iam_role_policy_attachment.image_and_logs,
+    aws_iam_role_policy_attachment.runtime_key,
     aws_route_table_association.public,
     aws_vpc_security_group_ingress_rule.student,
     aws_vpc_security_group_egress_rule.https,

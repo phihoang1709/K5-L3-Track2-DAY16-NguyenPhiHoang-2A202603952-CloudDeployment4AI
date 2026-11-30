@@ -11,5 +11,5 @@ output "task_definition" {
 }
 
 output "log_group" {
-  value = aws_cloudwatch_log_group.chatbot.name
+  value = "/ecs/${var.lab_name}"
 }

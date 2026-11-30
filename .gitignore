@@ -3,6 +3,10 @@
 .env
 .env.local
 
+# Local execution evidence (contains sandbox identifiers; keep out of git)
+evidence/
+.opencode/
+
 # Terraform state, plans and overrides
 .terraform/
 .states/
@@ -23,3 +27,4 @@ terraform.rc
 # Python local artifacts
 .venv/
 __pycache__/
+.opencode/
